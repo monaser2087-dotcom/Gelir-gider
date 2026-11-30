@@ -416,6 +416,42 @@ function cardInfo(c){
   return{total:Math.max(0,total),stmt,cur:Math.max(0,r2(total-stmt)),lc,due};
 }
 const credit=()=>S.cards.filter(c=>c.kind==='kredi');
+const debit=()=>S.cards.filter(c=>c.kind!=='kredi');
+function dFlows(c,after){let v=0;S.tx.forEach(t=>{if(t.pay===c.id&&(!after||t.date>after))v+=(t.type==='gelir'?1:-1)*(+t.amt||0)});S.cpays.forEach(x=>{if(x.fromCard===c.id&&(!after||x.date>after))v-=+x.amt||0});return v}
+const debitBal=c=>r2((+c.adj||0)+dFlows(c));
+const debitAt=(c,d)=>r2(debitBal(c)-dFlows(c,d));
+const debitPos=()=>debit().reduce((a,c)=>a+Math.max(0,debitBal(c)),0);
+const debitNeg=()=>debit().reduce((a,c)=>a+Math.max(0,-debitBal(c)),0);
+function creditAt(c,d){const sp=sumA(S.tx.filter(t=>t.type==='gider'&&t.pay===c.id&&t.date<=d)),pd=sumA(S.cpays.filter(x=>x.card===c.id&&x.date<=d));return Math.max(0,r2(sp-pd))}
+function setAmt(o,v,d){if(!o.hist)o.hist=[{d:'0000-00-00',v:+o.amt||0}];o.amt=r2(v);o.hist.push({d:d||today(),v:o.amt})}
+function valAt(o,d){if(!o.hist||!o.hist.length)return +o.amt||0;let v=0,f=false;o.hist.forEach(h=>{if(h.d<=d){v=h.v;f=true}});return f?v:0}
+const createdOf=o=>o.id>1e14?iso(new Date(Math.floor(o.id/100))):'0000-00-00';
+function planRemAt(p,d){if(createdOf(p)>d)return 0;return r2(sumA(S.bills.filter(b=>b.plan===p.id&&!(b.paid&&(b.paidOn||b.due)<=d))))}
+function assetTotal(){return sumA(S.assets)+debitPos()}
+function lastDay(m){const p=m.split('-').map(Number);return iso(new Date(p[0],p[1],0))}
+function posRows(m){
+  const ps=iso(new Date(+m.slice(0,4),+m.slice(5)-1,0)),le=lastDay(m),pe=le<today()?le:today(),R=[];
+  const add=(g,n,a,b)=>{if(Math.abs(a)>0.004||Math.abs(b)>0.004)R.push({g,n,s:r2(a),e:r2(b)})};
+  S.assets.forEach(a=>add('v',a.name,valAt(a,ps),valAt(a,pe)));
+  debit().forEach(c=>add('b','💳 '+c.name+(c.bank?' · '+c.bank:''),debitAt(c,ps),debitAt(c,pe)));
+  credit().forEach(c=>add('k','💳 '+c.name+(c.bank?' · '+c.bank:''),-creditAt(c,ps),-creditAt(c,pe)));
+  S.plans.forEach(p=>add('t',p.name+(p.org?' · '+p.org:''),-planRemAt(p,ps),-planRemAt(p,pe)));
+  S.debts.forEach(d=>add('d',d.name+(d.org?' · '+d.org:''),-valAt(d,ps),-valAt(d,pe)));
+  return{ps,pe,rows:R};
+}
+function posTable(P,live){
+  const G={v:T2('💎 Varlıklar','💎 الأصول'),b:T2('🏦 Banka hesapları','🏦 الحسابات البنكية'),k:T2('💳 Kredi kartları','💳 بطاقات الائتمان'),t:T2('📆 Taksitler','📆 الأقساط'),d:T2('📄 Diğer borçlar','📄 ديون أخرى')};
+  const f0=n=>(n<0?'−':'')+Math.abs(n).toLocaleString('tr-TR',{maximumFractionDigits:0});
+  const cl=n=>n<0?'exp':n>0?'inc':'';
+  const ts=r2(P.rows.reduce((a,x)=>a+x.s,0)),te=r2(P.rows.reduce((a,x)=>a+x.e,0)),dt=r2(te-ts);
+  const dd=x=>new Date(x+'T00:00').toLocaleDateString('tr-TR',{day:'numeric',month:'short'});
+  let h=`<div class="yt hd" style="grid-template-columns:1.4fr 1fr 1fr .9fr"><span>${T2('Hesap','الحساب')}</span><span>${T2('Ay başı','بداية الشهر')}<br>${dd(P.ps)}</span><span>${T2('Ay sonu','نهاية الشهر')}<br>${dd(P.pe)}</span><span>${T2('Fark','الفرق')}</span></div>`;
+  Object.keys(G).forEach(g=>{const l=P.rows.filter(x=>x.g===g);if(!l.length)return;
+    h+=`<div class="mut" style="font-weight:700;padding:8px 0 2px">${G[g]}</div>`+l.map(x=>{const d=r2(x.e-x.s);return `<div class="yt" style="grid-template-columns:1.4fr 1fr 1fr .9fr"><span style="overflow:hidden;text-overflow:ellipsis">${esc(x.n)}</span><span class="${cl(x.s)}">${f0(x.s)}</span><span class="${cl(x.e)}">${f0(x.e)}</span><span class="${cl(d)}">${d?(d>0?'+':'')+f0(d):'–'}</span></div>`}).join('')});
+  h+=`<div class="yt tt" style="grid-template-columns:1.4fr 1fr 1fr .9fr"><span>${T2('Net durum','الوضع الصافي')}</span><span class="${cl(ts)}">${f0(ts)}</span><span class="${cl(te)}">${f0(te)}</span><span class="${cl(dt)}">${dt>0?'+':''}${f0(dt)}</span></div>`;
+  const msg=dt>0?'📈 '+T2(`Bu ay net durumunuz ${fmt(dt)} iyileşti.`,`تحسّن وضعك الصافي هذا الشهر بمقدار ${fmt(dt)}.`):dt<0?'📉 '+T2(`Bu ay net durumunuz ${fmt(-dt)} kötüleşti.`,`تراجع وضعك الصافي هذا الشهر بمقدار ${fmt(-dt)}.`):'➖ '+T2('Bu ay net durumunuz değişmedi.','لم يتغير وضعك الصافي هذا الشهر.');
+  return `<div class="ed" style="margin-top:10px;border-style:solid"><b>📊 ${T2('Hesapların ay başı ve ay sonu durumu','وضع الحسابات بداية الشهر ونهايته')}</b><div class="mut" style="margin:2px 0 6px">${T2('Artı = elinizde olan, eksi = borç','موجب = ما تملكه، سالب = دين')} (${CUR})${live?'':' · 🔒 '+T2('kapanıştaki kayıt','المحفوظ عند الإغلاق')}</div>${P.rows.length?h:`<p class="mut">${T2('Hesap veya borç kaydı yok.','لا توجد حسابات أو ديون مسجلة.')}</p>`}<div style="margin-top:8px;font-weight:600" class="${cl(dt)}">${msg}</div></div>`;
+}
 const cardDebt=()=>sumA(credit().map(c=>({amt:cardInfo(c).total})));
 const payLabel=t=>{if(!t.pay)return '';if(t.pay==='nakit')return '💵 '+T2('Nakit','نقداً');const c=S.cards.find(x=>x.id===t.pay);return c?'💳 '+c.name:''};
 function paySel(id,val){
@@ -428,45 +464,45 @@ function cardAlerts(){
 }
 function cardsCard(){
   const list=S.cards.map(c=>{const i=c.kind==='kredi'?cardInfo(c):null;
-    return `<div class="li"><div><b>💳 ${esc(c.name)}</b> <span class="mut">· ${esc(c.bank||'-')} · ${c.kind==='kredi'?T2('Kredi kartı','بطاقة ائتمان'):T2('Banka kartı','بطاقة مصرفية')}</span>${i?`<div class="mut">${T2('Kesim','القطع')}: ${T2('her ayın','يوم')} ${c.cut}. · ${T2('Son ödeme','آخر موعد')}: ${c.payd}. ${T2('günü','من كل شهر')}</div><div class="mut">${T2('Dönem borcu','دين الكشف')}: <b class="exp">${fmt(i.stmt)}</b> (${T2('son ödeme','آخر موعد')} ${new Date(i.due+'T00:00').toLocaleDateString('tr-TR')}) · ${T2('Yeni dönem','الفترة الجديدة')}: ${fmt(i.cur)}</div>`:''}</div><span style="flex:none">${i&&i.total>0?`<button class="btn s" onclick="ed={k:'cpay',id:${c.id}};render();focusEd()">Öde</button> `:''}<button class="btn s" onclick="ed={k:'card',id:${c.id}};render();focusEd()">✏️</button></span></div>${cardEd(c)}`}).join('');
-  return `<div class="card"><b>💳 ${T2('Kartlarım','بطاقاتي')}</b><div class="mut" style="margin:2px 0 6px">${T2('Kredi kartıyla yapılan harcamalar kart borcu olarak Borçlar\'a eklenir; kesim ve son ödeme günlerine göre dönem borcu hesaplanır.','مشتريات بطاقة الائتمان تُضاف إلى الديون؛ ويُحسب دين الكشف حسب يومي القطع والدفع.')}</div>${list||`<p class="mut">${T2('Kayıtlı kart yok.','لا توجد بطاقات.')}</p>`}
-  <div class="ed" style="margin-top:10px"><b>${T2('Kart ekle','إضافة بطاقة')}</b><div class="row" style="margin-top:6px"><label>${T2('Kart adı','اسم البطاقة')}<input id="c_n" placeholder="${T2('ör. Bonus, Maximum','مثال: Bonus')}"></label><label>${T2('Banka','البنك')}<input id="c_b" list="orgs" placeholder="${T2('ör. Garanti','مثال: Garanti')}"></label><label>${T2('Tür','النوع')}<select id="c_k" onchange="document.getElementById('c_dd').style.display=this.value==='kredi'?'flex':'none'"><option value="kredi">${T2('Kredi kartı','بطاقة ائتمان')}</option><option value="banka">${T2('Banka kartı','بطاقة مصرفية')}</option></select></label></div><div class="row" id="c_dd" style="margin-top:6px"><label>${T2('Hesap kesim günü','يوم القطع')}<input id="c_cut" type="number" min="1" max="31" placeholder="1–31"></label><label>${T2('Son ödeme günü','يوم آخر موعد')}<input id="c_pay" type="number" min="1" max="31" placeholder="1–31"></label></div><button class="btn" style="width:100%;margin-top:8px" onclick="addCard()">Ekle</button></div></div>`;
+    return `<div class="li"><div><b>💳 ${esc(c.name)}</b> <span class="mut">· ${esc(c.bank||'-')} · ${c.kind==='kredi'?T2('Kredi kartı','بطاقة ائتمان'):T2('Banka kartı','بطاقة مصرفية')}</span>${!i?`<div class="mut">${T2('Bakiye','الرصيد')}: <b class="${debitBal(c)<0?'exp':'inc'}">${fmt(debitBal(c))}</b> ${debitBal(c)<0?'('+T2('borçlara eklendi','أُضيف إلى الديون')+')':'('+T2('varlıklara eklendi','أُضيف إلى الأصول')+')'}</div>`:''}${i?`<div class="mut">${T2('Kesim','القطع')}: ${T2('her ayın','يوم')} ${c.cut}. · ${T2('Son ödeme','آخر موعد')}: ${c.payd}. ${T2('günü','من كل شهر')}</div><div class="mut">${T2('Dönem borcu','دين الكشف')}: <b class="exp">${fmt(i.stmt)}</b> (${T2('son ödeme','آخر موعد')} ${new Date(i.due+'T00:00').toLocaleDateString('tr-TR')}) · ${T2('Yeni dönem','الفترة الجديدة')}: ${fmt(i.cur)}</div>`:''}</div><span style="flex:none">${i&&i.total>0?`<button class="btn s" onclick="ed={k:'cpay',id:${c.id}};render();focusEd()">Öde</button> `:''}<button class="btn s" onclick="ed={k:'card',id:${c.id}};render();focusEd()">✏️</button></span></div>${cardEd(c)}`}).join('');
+  return `<div class="card"><b>💳 ${T2('Kartlarım','بطاقاتي')}</b><div class="mut" style="margin:2px 0 6px">${T2('Kredi kartı harcamaları Borçlar\'a eklenir. Banka kartı bakiyesi artıysa Varlıklar\'a, eksiyse Borçlar\'a eklenir; bu karta yazılan gelir bakiyeyi artırır, gider azaltır.','مشتريات بطاقة الائتمان تُضاف إلى الديون. رصيد البطاقة البنكية يُضاف إلى الأصول إن كان موجباً وإلى الديون إن كان سالباً؛ الدخل المسجّل عليها يزيد الرصيد والمصروف يُنقصه.')}</div>${list||`<p class="mut">${T2('Kayıtlı kart yok.','لا توجد بطاقات.')}</p>`}
+  <div class="ed" style="margin-top:10px"><b>${T2('Kart ekle','إضافة بطاقة')}</b><div class="row" style="margin-top:6px"><label>${T2('Kart adı','اسم البطاقة')}<input id="c_n" placeholder="${T2('ör. Bonus, Maximum','مثال: Bonus')}"></label><label>${T2('Banka','البنك')}<input id="c_b" list="orgs" placeholder="${T2('ör. Garanti','مثال: Garanti')}"></label><label>${T2('Tür','النوع')}<select id="c_k" onchange="document.getElementById('c_dd').style.display=this.value==='kredi'?'flex':'none';document.getElementById('c_bb').style.display=this.value==='kredi'?'none':'flex'"><option value="kredi">${T2('Kredi kartı','بطاقة ائتمان')}</option><option value="banka">${T2('Banka kartı','بطاقة مصرفية')}</option></select></label></div><div class="row" id="c_dd" style="margin-top:6px"><label>${T2('Hesap kesim günü','يوم القطع')}<input id="c_cut" type="number" min="1" max="31" placeholder="1–31"></label><label>${T2('Son ödeme günü','يوم آخر موعد')}<input id="c_pay" type="number" min="1" max="31" placeholder="1–31"></label></div><div class="row" id="c_bb" style="margin-top:6px;display:none"><label>${T2('Hesaptaki güncel bakiye (eksi olabilir)','الرصيد الحالي في الحساب (قد يكون سالباً)')}<input id="c_bal" type="number" inputmode="decimal" step="0.01" placeholder="${T2('ör. 2500 veya -800','مثال: 2500 أو -800')}"></label></div><button class="btn" style="width:100%;margin-top:8px" onclick="addCard()">Ekle</button></div></div>`;
 }
 function addCard(){
   const name=$('#c_n').value.trim(),kind=$('#c_k').value,cut=parseInt($('#c_cut').value),payd=parseInt($('#c_pay').value);
   if(!name){$('#c_n').focus();return}
   if(kind==='kredi'&&!(cut>=1&&cut<=31)){$('#c_cut').focus();return}
   if(kind==='kredi'&&!(payd>=1&&payd<=31)){$('#c_pay').focus();return}
-  S.cards.push({id:uid(),name,bank:$('#c_b').value.trim(),kind,cut:kind==='kredi'?cut:null,payd:kind==='kredi'?payd:null});save();render();
+  S.cards.push({id:uid(),name,bank:$('#c_b').value.trim(),kind,cut:kind==='kredi'?cut:null,payd:kind==='kredi'?payd:null,adj:kind==='kredi'?0:(parseFloat($('#c_bal').value)||0)});save();render();
 }
 function cardEd(c){
   if(!ed||ed.id!==c.id)return '';
-  if(ed.k==='cpay'){const i=cardInfo(c);return `<div class="ed" id="edf"><b>${T2('Kart borcu ödemesi','سداد دين البطاقة')}: ${esc(c.name)}</b><div class="mut">${T2('Harcamalar zaten gider olarak kayıtlı; bu ödeme yeniden gider sayılmaz, sadece kart borcunu düşürür.','المشتريات مسجلة كمصروف مسبقاً؛ هذا السداد يُنقص دين البطاقة فقط.')}</div><div class="row" style="margin-top:6px"><label>${T2('Tutar','المبلغ')}<input id="cp_a" type="number" inputmode="decimal" step="0.01" min="0" value="${i.stmt||i.total}"></label><label>${T2('Tarih','التاريخ')}<input id="cp_d" type="date" value="${today()}"></label>${S.assets.length?`<label>${T2('Hangi varlıktan?','من أي أصل؟')}<select id="cp_f"><option value="">—</option>${S.assets.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`:''}</div><div class="row" style="margin-top:8px"><button class="btn" onclick="payCard(${c.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button></div></div>`}
-  if(ed.k==='card')return `<div class="ed" id="edf"><div class="row"><label>${T2('Kart adı','اسم البطاقة')}<input id="ce_n" value="${esc(c.name)}"></label><label>${T2('Banka','البنك')}<input id="ce_b" list="orgs" value="${esc(c.bank||'')}"></label>${c.kind==='kredi'?`<label>${T2('Kesim günü','يوم القطع')}<input id="ce_cut" type="number" min="1" max="31" value="${c.cut}"></label><label>${T2('Son ödeme günü','يوم آخر موعد')}<input id="ce_pay" type="number" min="1" max="31" value="${c.payd}"></label>`:''}</div><div class="row" style="margin-top:8px"><button class="btn" onclick="saveCard(${c.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button><button class="btn s" onclick="S.cards=S.cards.filter(x=>x.id!==${c.id});ed=null;save();render()">Sil</button></div></div>`;
+  if(ed.k==='cpay'){const i=cardInfo(c);return `<div class="ed" id="edf"><b>${T2('Kart borcu ödemesi','سداد دين البطاقة')}: ${esc(c.name)}</b><div class="mut">${T2('Harcamalar zaten gider olarak kayıtlı; bu ödeme yeniden gider sayılmaz, sadece kart borcunu düşürür.','المشتريات مسجلة كمصروف مسبقاً؛ هذا السداد يُنقص دين البطاقة فقط.')}</div><div class="row" style="margin-top:6px"><label>${T2('Tutar','المبلغ')}<input id="cp_a" type="number" inputmode="decimal" step="0.01" min="0" value="${i.stmt||i.total}"></label><label>${T2('Tarih','التاريخ')}<input id="cp_d" type="date" value="${today()}"></label>${S.assets.length||debit().length?`<label>${T2('Nereden ödendi?','من أين دُفع؟')}<select id="cp_f"><option value="">—</option>${debit().map(d=>`<option value="c:${d.id}">🏦 ${esc(d.name)}</option>`).join('')}${S.assets.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></label>`:''}</div><div class="row" style="margin-top:8px"><button class="btn" onclick="payCard(${c.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button></div></div>`}
+  if(ed.k==='card')return `<div class="ed" id="edf"><div class="row"><label>${T2('Kart adı','اسم البطاقة')}<input id="ce_n" value="${esc(c.name)}"></label><label>${T2('Banka','البنك')}<input id="ce_b" list="orgs" value="${esc(c.bank||'')}"></label>${c.kind==='kredi'?`<label>${T2('Kesim günü','يوم القطع')}<input id="ce_cut" type="number" min="1" max="31" value="${c.cut}"></label><label>${T2('Son ödeme günü','يوم آخر موعد')}<input id="ce_pay" type="number" min="1" max="31" value="${c.payd}"></label>`:`<label>${T2('Güncel bakiye','الرصيد الحالي')}<input id="ce_bal" type="number" inputmode="decimal" step="0.01" value="${debitBal(c)}"></label>`}</div><div class="row" style="margin-top:8px"><button class="btn" onclick="saveCard(${c.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button><button class="btn s" onclick="S.cards=S.cards.filter(x=>x.id!==${c.id});ed=null;save();render()">Sil</button></div></div>`;
   return '';
 }
-function saveCard(id){const c=S.cards.find(x=>x.id===id);if(!c)return;c.name=$('#ce_n').value.trim()||c.name;c.bank=$('#ce_b').value.trim();if(c.kind==='kredi'){const a=parseInt($('#ce_cut').value),b=parseInt($('#ce_pay').value);if(a>=1&&a<=31)c.cut=a;if(b>=1&&b<=31)c.payd=b}ed=null;save();render()}
+function saveCard(id){const c=S.cards.find(x=>x.id===id);if(!c)return;c.name=$('#ce_n').value.trim()||c.name;c.bank=$('#ce_b').value.trim();if(c.kind==='kredi'){const a=parseInt($('#ce_cut').value),b=parseInt($('#ce_pay').value);if(a>=1&&a<=31)c.cut=a;if(b>=1&&b<=31)c.payd=b}else{const v=parseFloat($('#ce_bal').value);if(!isNaN(v))c.adj=r2(v-dFlows(c))}ed=null;save();render()}
 function payCard(id){
   const a=parseFloat($('#cp_a').value),d=$('#cp_d').value||today();if(!(a>0)){$('#cp_a').focus();return}
-  const f=document.getElementById('cp_f'),as=f&&f.value?S.assets.find(x=>String(x.id)===f.value):null;
-  if(as)as.amt=r2((+as.amt||0)-a);
-  S.cpays.push({id:uid(),card:id,amt:a,date:d,from:as?as.id:null});ed=null;save();render();
+  const f=document.getElementById('cp_f'),fv=f?f.value:'',fc=fv.startsWith('c:')?Number(fv.slice(2)):null,as=fv&&!fc?S.assets.find(x=>String(x.id)===fv):null;
+  if(as)setAmt(as,(+as.amt||0)-a,d);
+  S.cpays.push({id:uid(),card:id,amt:a,date:d,from:as?as.id:null,fromCard:fc});ed=null;save();render();
 }
 const ASSET_T=['Nakit','Banka hesabı','Altın','Döviz','Yatırım','Diğer'];
 const sumA=l=>l.reduce((a,x)=>a+(+x.amt||0),0);
 const r2=n=>Math.round(n*100)/100;
 function planBills(id){return S.bills.filter(b=>b.plan===id).sort((a,b)=>a.no-b.no)}
-function debtTotal(){return sumA(S.debts)+sumA(S.bills.filter(b=>b.plan&&!b.paid))+cardDebt()}
+function debtTotal(){return sumA(S.debts)+sumA(S.bills.filter(b=>b.plan&&!b.paid))+cardDebt()+debitNeg()}
 function mStats(m){
   const L=S.tx.filter(t=>t.date.startsWith(m)),nm=ym(m,1);
   const inc=sumA(L.filter(t=>t.type==='gelir')),exp=sumA(L.filter(t=>t.type==='gider'));
   const unpaidL=S.bills.filter(b=>!b.paid&&b.due.startsWith(m));
   const nextB=cardDebt()+sumA(S.bills.filter(b=>!b.paid&&b.due.startsWith(nm)))+sumA(S.bills.filter(b=>!b.paid&&b.rep&&b.due.startsWith(m)));
   const fixedNext=sumA(L.filter(t=>t.type==='gider'&&isFixed(t)&&!['Fatura','Taksit'].includes(t.cat)&&!t.bill));
-  return{inc,exp,net:r2(inc-exp),unpaid:sumA(unpaidL),unpaidN:unpaidL.length,nextB,fixedNext,next:nextB+fixedNext,assets:sumA(S.assets),debts:debtTotal(),nm};
+  return{inc,exp,net:r2(inc-exp),unpaid:sumA(unpaidL),unpaidN:unpaidL.length,nextB,fixedNext,next:nextB+fixedNext,assets:assetTotal(),debts:debtTotal(),nm};
 }
 function vVarlik(){
-  const A=sumA(S.assets),D=debtTotal();
+  const A=assetTotal(),D=debtTotal();
   // --- ay sonu kontrol
   const m=bv.m,st=mStats(m),cl=S.closes[m],mi=Number(m.slice(5))-1,y=m.slice(0,4),nmi=Number(st.nm.slice(5))-1;
   const left=st.net-st.unpaid,cover=A-st.next;
@@ -485,7 +521,8 @@ function vVarlik(){
   <div class="alert ${cover<0?'bad':'warn'}" style="margin-top:8px;${cover>=0?'color:var(--inc);border-color:var(--inc)':''}">${cover>=0?'✅ '+T2(`Varlıklarınız ${MONTHS[nmi]} ayının beklenen ödemelerini karşılıyor. Kalan: ${fmt(cover)}`,`أصولك تغطي مدفوعات ${MONTHS[nmi]} المتوقعة. الباقي: ${fmt(cover)}`):'❌ '+T2(`Varlıklar ${MONTHS[nmi]} ödemelerine yetmiyor. Eksik: ${fmt(-cover)}`,`الأصول لا تكفي لمدفوعات ${MONTHS[nmi]}. العجز: ${fmt(-cover)}`)}</div>
   ${st.net<0?`<div class="alert bad">⚠️ ${T2('Bu ay gider gelirden fazla','المصروفات أكثر من الدخل هذا الشهر')}: ${fmt(-st.net)}</div>`:''}
   ${cl?`<div class="mut">🔒 ${T2('Kapatıldı','أُغلق')}: ${new Date(cl.at+'T00:00').toLocaleDateString('tr-TR')}${cl.tr?` · ${T2('varlığa aktarılan','المحوَّل إلى الأصول')}: ${fmt(cl.tr.amt)}`:''}</div>${changed?`<div class="alert warn" style="margin-top:6px">⚠️ ${T2('Kapanıştan sonra bu ayın kayıtları değişti. Kapanışı geri alıp yeniden kapatın.','تغيرت سجلات هذا الشهر بعد الإغلاق. ألغِ الإغلاق وأعد إغلاقه.')}</div>`:''}<button class="btn s" style="margin-top:8px" onclick="undoClose('${m}')">${T2('Kapanışı geri al','إلغاء الإغلاق')}</button>`:
-  `<div class="ed" style="margin-top:8px">${S.assets.length?`<label class="mut" style="flex-direction:row;align-items:center"><input id="cm_tr" type="checkbox" style="flex:none;min-width:0;width:auto"${st.net>0?' checked':''}> ${T2('Bu ayın netini','أضف صافي هذا الشهر')} (${fmt(st.net)}) ${T2('şu varlığa ekle:','إلى:')}</label><select id="cm_to" style="width:100%;margin-top:6px">${S.assets.map(a=>`<option value="${a.id}">${esc(a.name)} · ${fmt(+a.amt||0)}</option>`).join('')}</select>`:`<div class="mut">${T2('İpucu: aşağıya varlık (ör. banka hesabı) eklerseniz ayın neti kapanışta ona aktarılabilir.','تلميح: أضف أصلاً (مثل حساب بنكي) لتحويل صافي الشهر إليه عند الإغلاق.')}</div>`}<button class="btn" style="width:100%;margin-top:8px" onclick="closeMonth()">🔒 ${T2('Ayı kapat','إغلاق الشهر')}</button></div>`}
+  `<div class="ed" style="margin-top:8px">${S.assets.length?`<label class="mut" style="flex-direction:row;align-items:center"><input id="cm_tr" type="checkbox" style="flex:none;min-width:0;width:auto"${st.net>0&&!debit().length?' checked':''}> ${T2('Bu ayın netini','أضف صافي هذا الشهر')} (${fmt(st.net)}) ${T2('şu varlığa ekle:','إلى:')}</label><select id="cm_to" style="width:100%;margin-top:6px">${S.assets.map(a=>`<option value="${a.id}">${esc(a.name)} · ${fmt(+a.amt||0)}</option>`).join('')}</select>`:`<div class="mut">${T2('İpucu: aşağıya varlık (ör. banka hesabı) eklerseniz ayın neti kapanışta ona aktarılabilir.','تلميح: أضف أصلاً (مثل حساب بنكي) لتحويل صافي الشهر إليه عند الإغلاق.')}</div>`}<button class="btn" style="width:100%;margin-top:8px" onclick="closeMonth()">🔒 ${T2('Ayı kapat','إغلاق الشهر')}</button></div>`}
+  ${posTable(cl&&cl.pos?cl.pos:posRows(m),!(cl&&cl.pos))}
   ${closedList()}</div>`;
   // --- taksit planları
   const plans=S.plans.map(p=>{
@@ -502,7 +539,8 @@ function vVarlik(){
   // --- borçlar (kuruma göre)
   const by={};
   S.plans.forEach(p=>{const rem=sumA(planBills(p.id).filter(b=>!b.paid));if(rem>0){const k=p.org||T2('Belirtilmemiş','غير محدد');(by[k]=by[k]||[]).push({n:'💳 '+p.name,a:rem})}});
-  S.debts.forEach(d=>{const k=d.org||T2('Belirtilmemiş','غير محدد');(by[k]=by[k]||[]).push({n:d.name,a:+d.amt||0,d})});
+  S.debts.filter(d=>(+d.amt||0)>0).forEach(d=>{const k=d.org||T2('Belirtilmemiş','غير محدد');(by[k]=by[k]||[]).push({n:d.name,a:+d.amt||0,d})});
+  debit().forEach(c=>{const b=debitBal(c);if(b<0){const k=c.bank||T2('Belirtilmemiş','غير محدد');(by[k]=by[k]||[]).push({n:'🏦 '+c.name+' ('+T2('eksi bakiye','رصيد سالب')+')',a:-b})}});
   credit().forEach(c=>{const i=cardInfo(c);if(i.total>0){const k=c.bank||T2('Belirtilmemiş','غير محدد');(by[k]=by[k]||[]).push({n:'💳 '+c.name,a:i.total,c,i})}});
   const orgs=Object.entries(by).sort((a,b)=>sumA(b[1].map(x=>({amt:x.a})))-sumA(a[1].map(x=>({amt:x.a}))));
   const debtCard=`<div class="card"><div class="li" style="border:0;padding:0 0 6px"><b>🏦 ${T2('Borçlar (banka / kurum)','الديون (البنك / الجهة)')}</b><b class="exp">${fmt(D)}</b></div>
@@ -515,7 +553,8 @@ function vVarlik(){
   const allOrgs=[...new Set([...S.plans.map(p=>p.org),...S.debts.map(d=>d.org),...S.cards.map(c=>c.bank)].filter(Boolean))];
   const mini=(n,a,cls)=>`<div class="mini"><span>${esc(n)}</span><span class="${cls}">${fmt(a)}</span></div>`;
   const dCol=orgs.length?orgs.map(([o,l])=>`<div class="mini" style="font-weight:700;border-top:0;padding-top:8px"><span>🏦 ${esc(o)}</span></div>${l.map(x=>mini(x.n,x.a,'exp')).join('')}`).join(''):`<p class="mut">${T2('Borç yok','لا ديون')}</p>`;
-  const aCol=S.assets.length?S.assets.map(a=>mini(a.name,+a.amt||0,'inc')).join(''):`<p class="mut">${T2('Varlık yok','لا أصول')}</p>`;
+  const dp=debit().filter(c=>debitBal(c)>0);
+  const aCol=S.assets.length||dp.length?S.assets.map(a=>mini(a.name,+a.amt||0,'inc')).join('')+dp.map(c=>mini('🏦 '+c.name,debitBal(c),'inc')).join(''):`<p class="mut">${T2('Varlık yok','لا أصول')}</p>`;
   const diff=A-D;
   const summary=`<div class="card"><div class="two"><div><div class="colh exp"><span>🏦 ${T2('Borçlar','الديون')}</span><b>${fmt(D)}</b></div>${dCol}</div><div><div class="colh inc"><span>💎 ${T2('Varlıklar','الأصول')}</span><b>${fmt(A)}</b></div>${aCol}</div></div><div class="diff ${diff<0?'neg':'pos'}"><span>${diff<0?'❗ '+T2('Borç (fark)','العجز (الفرق)'):'✅ '+T2('Kalan bakiye (fark)','الرصيد المتبقي (الفرق)')}</span><b>${fmt(Math.abs(diff))}</b></div></div>`;
   return summary+close+cardsCard()+asCard+debtCard+planCard+`<datalist id="orgs">${allOrgs.map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`;
@@ -527,13 +566,13 @@ function closedList(){
 function closeMonth(){
   const m=bv.m,st=mStats(m);let tr=null;
   const cb=document.getElementById('cm_tr'),to=document.getElementById('cm_to');
-  if(cb&&cb.checked&&to){const a=S.assets.find(x=>String(x.id)===to.value);if(a){a.amt=r2((+a.amt||0)+st.net);tr={id:a.id,amt:st.net}}}
-  S.closes[m]={inc:st.inc,exp:st.exp,net:st.net,unpaid:st.unpaid,assets:sumA(S.assets),debts:st.debts,at:today(),tr};
+  if(cb&&cb.checked&&to){const a=S.assets.find(x=>String(x.id)===to.value);if(a){setAmt(a,(+a.amt||0)+st.net);tr={id:a.id,amt:st.net}}}
+  S.closes[m]={inc:st.inc,exp:st.exp,net:st.net,unpaid:st.unpaid,assets:assetTotal(),debts:debtTotal(),at:today(),tr,pos:posRows(m)};
   save();render();
 }
 function undoClose(m){
   const c=S.closes[m];if(!c)return;
-  if(c.tr){const a=S.assets.find(x=>x.id===c.tr.id);if(a)a.amt=r2((+a.amt||0)-c.tr.amt)}
+  if(c.tr){const a=S.assets.find(x=>x.id===c.tr.id);if(a)setAmt(a,(+a.amt||0)-c.tr.amt)}
   delete S.closes[m];save();render();
 }
 function addPlan(){
@@ -556,7 +595,7 @@ function delPlan(id){S.plans=S.plans.filter(p=>p.id!==id);S.bills=S.bills.filter
 function addDebt(){
   const name=$('#d_n').value.trim(),org=$('#d_o').value.trim(),amt=parseFloat($('#d_a').value),due=$('#d_d').value;
   if(!name){$('#d_n').focus();return}if(!(amt>0)){$('#d_a').focus();return}
-  S.debts.push({id:uid(),name,org,amt,due});save();render();
+  S.debts.push({id:uid(),name,org,amt,due,hist:[{d:'0000-00-00',v:amt}]});save();render();
 }
 function debtEd(d){
   if(!ed||ed.id!==d.id)return '';
@@ -564,18 +603,18 @@ function debtEd(d){
   if(ed.k==='debt')return `<div class="ed" id="edf"><div class="row"><label>${T2('Ad','الاسم')}<input id="de_n" value="${esc(d.name)}"></label><label>${T2('Banka / kurum','البنك / الجهة')}<input id="de_o" list="orgs" value="${esc(d.org||'')}"></label><label>${T2('Tutar','المبلغ')}<input id="de_a" type="number" inputmode="decimal" step="0.01" min="0" value="${d.amt}"></label><label>${T2('Son ödeme','آخر موعد')}<input id="de_d" type="date" value="${d.due||''}"></label><label style="min-width:100%">${T2('Not','ملاحظة')}<input id="de_nt" value="${esc(d.note||'')}"></label></div><div class="row" style="margin-top:8px"><button class="btn" onclick="saveDebt(${d.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button><button class="btn s" onclick="S.debts=S.debts.filter(x=>x.id!==${d.id});ed=null;save();render()">Sil</button></div></div>`;
   return '';
 }
-function saveDebt(id){const d=S.debts.find(x=>x.id===id);if(!d)return;const a=parseFloat($('#de_a').value);if(!(a>=0))return;d.name=$('#de_n').value.trim()||d.name;d.org=$('#de_o').value.trim();d.amt=a;d.due=$('#de_d').value;d.note=$('#de_nt').value.trim();ed=null;save();render()}
+function saveDebt(id){const d=S.debts.find(x=>x.id===id);if(!d)return;const a=parseFloat($('#de_a').value);if(!(a>=0))return;d.name=$('#de_n').value.trim()||d.name;d.org=$('#de_o').value.trim();if(a!==+d.amt)setAmt(d,a);d.due=$('#de_d').value;d.note=$('#de_nt').value.trim();ed=null;save();render()}
 function payDebt(id){
   const d=S.debts.find(x=>x.id===id);if(!d)return;const a=parseFloat($('#dp_a').value),dt=$('#dp_d').value||today();if(!(a>0)){$('#dp_a').focus();return}
   if($('#dp_tx').checked)S.tx.push({id:uid(),type:'gider',amt:a,cat:'Taksit',date:dt,note:d.name+(d.org?' · '+d.org:''),fixed:true});
-  d.amt=r2(d.amt-a);if(d.amt<=0)S.debts=S.debts.filter(x=>x.id!==id);ed=null;save();render();
+  setAmt(d,Math.max(0,(+d.amt||0)-a),dt);ed=null;save();render();
 }
-function addAsset(){const name=$('#a_n').value.trim(),amt=parseFloat($('#a_a').value);if(!name){$('#a_n').focus();return}if(!(amt>=0)){$('#a_a').focus();return}S.assets.push({id:uid(),name,type:$('#a_t').value,amt});save();render()}
+function addAsset(){const name=$('#a_n').value.trim(),amt=parseFloat($('#a_a').value);if(!name){$('#a_n').focus();return}if(!(amt>=0)){$('#a_a').focus();return}S.assets.push({id:uid(),name,type:$('#a_t').value,amt,hist:[{d:'0000-00-00',v:amt}]});save();render()}
 function assetEd(a){
   if(!ed||ed.k!=='asset'||ed.id!==a.id)return '';
   return `<div class="ed" id="edf"><div class="row"><label>${T2('Ad','الاسم')}<input id="ae_n" value="${esc(a.name)}"></label><label>${T2('Tür','النوع')}<select id="ae_t">${ASSET_T.map(t=>`<option${t===a.type?' selected':''}>${t}</option>`).join('')}</select></label><label>${T2('Güncel değer','القيمة الحالية')}<input id="ae_a" type="number" inputmode="decimal" step="0.01" min="0" value="${a.amt}"></label></div><div class="row" style="margin-top:8px"><button class="btn" onclick="saveAsset(${a.id})">Kaydet</button><button class="btn s" onclick="ed=null;render()">İptal</button><button class="btn s" onclick="S.assets=S.assets.filter(x=>x.id!==${a.id});ed=null;save();render()">Sil</button></div></div>`;
 }
-function saveAsset(id){const a=S.assets.find(x=>x.id===id);if(!a)return;const v=parseFloat($('#ae_a').value);if(!(v>=0))return;a.name=$('#ae_n').value.trim()||a.name;a.type=$('#ae_t').value;a.amt=v;ed=null;save();render()}
+function saveAsset(id){const a=S.assets.find(x=>x.id===id);if(!a)return;const v=parseFloat($('#ae_a').value);if(!(v>=0))return;a.name=$('#ae_n').value.trim()||a.name;a.type=$('#ae_t').value;if(v!==+a.amt)setAmt(a,v);ed=null;save();render()}
 function addBill(){
   const name=$('#bn').value.trim(),amt=parseFloat($('#ba').value),due=$('#bd').value;
   if(!name||!(amt>0)||!due){(!name?$('#bn'):$('#ba')).focus();return}
@@ -633,8 +672,9 @@ async function scanReceipt(f){
     st.textContent=c==='cancelled'?'':c==='rate_limited'?T2('Çok fazla istek. Biraz sonra tekrar deneyin.','طلبات كثيرة. حاول بعد قليل.'):(c==='not_granted'||c==='sampling_disabled'||c==='images_unavailable')?T2('Bu özellik kullanılamıyor.','هذه الميزة غير متاحة.'):T2('Fiş okunamadı. Daha net bir fotoğraf deneyin.','تعذّرت قراءة الفاتورة. جرّب صورة أوضح.');
   }
 }
-const APP_V='2.6';
+const APP_V='2.7';
 const CHANGES=[
+ ['2.7','2026-11-30','Banka kartı bakiyesi (artı → varlık, eksi → borç), ay kapanışında tüm hesapların ay başı / ay sonu özeti','رصيد البطاقة البنكية (موجب → أصول، سالب → ديون)، ملخص كل الحسابات بداية الشهر ونهايته عند الإغلاق'],
  ['2.6','2026-11-30','Hata düzeltme: sekmeler (Borç/Varlık, İşlemler, Faturalar, Rapor, Geçmiş) yeniden açılıyor','إصلاح خلل: التبويبات (الديون/الأصول، المعاملات، الفواتير، التقرير، السجل) تعمل من جديد'],
  ['2.5','2026-11-30','Claude dışında bağımsız çalışma: çevrimdışı kullanım, telefona gerçek uygulama olarak kurulum, yeni sürüm yüklenince otomatik güncelleme','العمل مستقلاً عن Claude: الاستخدام دون إنترنت، التثبيت كتطبيق حقيقي على الجوال، تحديث تلقائي عند رفع إصدار جديد'],
  ['2.4','2026-11-30','Otomatik güncelleme, sürüm kaydı, verilerin yeni sürüme otomatik aktarımı, telefona kurulum, yedeği dosya olarak indirme','تحديث تلقائي، سجل الإصدارات، نقل البيانات تلقائياً إلى الإصدار الجديد، التثبيت على الجوال، تنزيل النسخة الاحتياطية كملف'],
